@@ -17,7 +17,7 @@ import time
 
 from gestos import INTENTIONS
 from ipc_path import socket_path
-from voz import DEFAULT_MODEL, play, synthesize
+from voz import DEFAULT_MODEL, play, synthesize, synthesize_auto, synthesize_espeak
 
 PHASES = {
     "idle": "idle",
@@ -175,20 +175,32 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--demo-emociones", action="store_true", help="Prueba expresiones sin TTS ni IA")
+    parser.add_argument("--demo-voz", action="store_true", help="Prueba de sincronización con voz audible")
+    parser.add_argument("--wav", type=Path, help="Reproducir un WAV PCM de 16 bits sin sintetizador")
+    parser.add_argument("--tts", choices=("auto", "ptts", "espeak-ng"), default="auto",
+                        help="Auto conserva ptts si está disponible, si no usa eSpeak")
     parser.add_argument("--intencion", choices=INTENTIONS)
     parser.add_argument("texto", nargs="*")
     args = parser.parse_args()
-    if sum((args.ia, args.json, args.demo, args.demo_emociones)) > 1:
+    if sum((args.ia, args.json, args.demo, args.demo_emociones, args.demo_voz, args.wav is not None)) > 1:
         parser.error("Elegí un único modo.")
-    if (args.json or args.demo or args.demo_emociones) and args.texto:
+    if (args.json or args.demo or args.demo_emociones or args.demo_voz or args.wav is not None) and args.texto:
         parser.error("El modo elegido no admite texto posicional.")
     try:
-        with NativeBrain() as brain:
+        tts = {"auto": synthesize_auto, "ptts": synthesize, "espeak-ng": synthesize_espeak}[args.tts]
+        with NativeBrain(tts=tts) as brain:
             if args.ia:
                 from ia_local import chat
                 chat(brain, args.texto)
             elif args.demo_emociones:
                 brain.demo_emotions()
+            elif args.wav is not None:
+                brain.say_wav(args.wav, intention=args.intencion)
+            elif args.demo_voz:
+                brain.speak("Hola, Diegui. Estoy probando mi voz. "
+                            "Uno, dos, tres. Ahora hago una pausa. "
+                            "Mirá cómo se mueve mi boca mientras hablo.",
+                            intention=args.intencion or "neutral")
             elif args.demo:
                 for intent, phrase in (
                     ("curiosidad", "¿Cómo estás?"),

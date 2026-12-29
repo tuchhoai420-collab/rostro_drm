@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 from rostro_client import NativeBrain
-from voz import Lips
+from voz import Lips, synthesize_auto, synthesize_espeak
 
 
 class Transport:
@@ -76,6 +77,36 @@ class NativeTests(unittest.TestCase):
                          ["curiosidad", "orgullo", "confusion", "nervios",
                           "cariño", "enojo", "tristeza"])
         self.assertTrue(all(e["type"] == "state" for e in events))
+
+
+    def test_auto_voice_preserves_installed_ptts(self):
+        with patch("voz.shutil.which", return_value="/usr/bin/ptts"), patch("voz.synthesize") as neural:
+            synthesize_auto("Hola", "/tmp/test.wav", model="/model")
+        neural.assert_called_once_with("Hola", "/tmp/test.wav", "/model", None)
+
+    def test_auto_voice_falls_back_when_neural_unavailable(self):
+        with patch("voz.synthesize_espeak") as fallback:
+            synthesize_auto("Hola", "/tmp/test.wav", model=None)
+        fallback.assert_called_once_with("Hola", "/tmp/test.wav", voice=None)
+
+    def test_espeak_passes_text_via_stdin(self):
+        with patch("voz.shutil.which", return_value="/usr/bin/espeak-ng"), patch("voz.subprocess.run") as run:
+            synthesize_espeak("Hola --opcion", "/tmp/test.wav")
+        run.assert_called_once_with(
+            ["/usr/bin/espeak-ng", "-v", "es", "-s", "155", "-w", "/tmp/test.wav", "--stdin"],
+            input="Hola --opcion", text=True, check=True)
+
+    def test_wav_control_sends_audio_and_restores_state(self):
+        t = Transport()
+        def player(path, emit):
+            self.assertEqual(path, "test.wav")
+            emit(Lips(.8, .25, .1))
+            emit(Lips())
+        with NativeBrain(transport=t, player=player) as brain:
+            brain.say_wav("test.wav")
+        self.assertEqual([e["type"] for e, _ in t.events], ["state", "audio", "audio", "state", "state"])
+        self.assertEqual(t.events[1][0]["opening"], .8)
+        self.assertEqual(t.events[2][0]["opening"], 0.)
 
 
 

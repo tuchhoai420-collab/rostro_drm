@@ -2,6 +2,7 @@
 import glob
 import math
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -20,6 +21,26 @@ def synthesize(text, path, model=DEFAULT_MODEL, voice=None):
     if voice:
         cmd.extend(["-v", voice])
     subprocess.run([*cmd, "--", text], check=True)
+
+
+def synthesize_espeak(text, path, model=None, voice=None):
+    """Lightweight local fallback that produces WAV for the same audio clock."""
+    executable = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not executable:
+        raise RuntimeError("Falta espeak-ng. En Arch: sudo pacman -S --needed espeak-ng")
+    subprocess.run(
+        [executable, "-v", voice or "es", "-s", "155", "-w", str(path), "--stdin"],
+        input=text, text=True, check=True,
+    )
+
+
+def synthesize_auto(text, path, model=DEFAULT_MODEL, voice=None):
+    """Prefer the existing local neural voice; fall back only when unavailable."""
+    if model and shutil.which("ptts"):
+        synthesize(text, path, model, voice)
+    else:
+        synthesize_espeak(text, path, voice=voice)
+
 
 
 class Lips(NamedTuple):

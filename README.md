@@ -110,6 +110,27 @@ silueta craneal alargada:
 ROSTRO_STYLE=macabro ROSTRO_PERSONALITY=expresiva ./target/release/rostro_drm --ventana
 ```
 
+En el estilo macabro, los labios forman una línea recta cuando no hay audio:
+la expresión queda en los ojos, cejas y cabeza. Los labios se abren y cierran
+con el reloj de reproducción, no con la emoción.
+
+Para escuchar y comprobar sincronización, desde otra terminal del mismo usuario
+y con el mismo `ROSTRO_SOCKET`:
+
+```sh
+python rostro_client.py --demo-voz
+python rostro_client.py --tts espeak-ng "Hola, estoy probando mi voz"
+python rostro_client.py --wav /ruta/voz.wav
+```
+
+El modo `--tts auto` prefiere ptts si el modelo local está disponible; en caso
+contrario usa eSpeak si está instalado. En Arch Linux, las dependencias del
+reproductor y la voz de respaldo pueden instalarse con:
+
+```sh
+sudo pacman -S --needed espeak-ng python-gobject gstreamer gst-plugins-base gst-plugins-good
+```
+
 En DRM directo omití `--ventana`. Los dos estilos usan el mismo motor de
 comportamiento; la variante es procedural, no carga un GLB ni texturas.
 

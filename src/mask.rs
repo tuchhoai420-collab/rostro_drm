@@ -325,7 +325,19 @@ impl MaskMesh {
             half_verts[34] = Vec3 { x: 0.35, y: -0.19, z: 0.245 };
             half_verts[3].y = -0.44;
             half_verts[18].x = 0.075;
-            half_verts[20].x = 0.15;
+            half_verts[20].x = 0.17;
+            // A closed mouth is one straight 3D seam, not stacked lips.
+            // The upper/lower landmarks separate only with acoustic opening.
+            for index in [5, 6, 7, 20, 30, 31] {
+                half_verts[index].y = -0.27;
+                half_verts[index].z = -0.23;
+            }
+            half_edges.retain(|&(a, b, _)| !matches!((a, b), (4, 5) | (7, 8) | (6, 22) | (22, 7)));
+            for (a, b, main) in &mut half_edges {
+                if matches!((*a, *b), (20, 21) | (21, 22)) {
+                    *main = false;
+                }
+            }
             // 36..43: angular sockets, pronounced cheekbones and temple.
             half_verts.extend([
                 Vec3 { x: 0.056, y: -0.27, z: 0.155 },
@@ -399,7 +411,11 @@ impl MaskMesh {
         if index == 35 || index == self.mirror[35] {
             self.pupil_radius
         } else if self.style == Style::Macabro {
-            1.5
+            if [5, 6, 7, 20, 30, 31].iter().any(|&i| index == i || index == self.mirror[i]) {
+                0.0
+            } else {
+                1.5
+            }
         } else {
             2.2
         }
@@ -461,9 +477,36 @@ impl MaskMesh {
             face[index(32)].x -= pose.brow.min(0.0).abs() * 0.034;
             face[index(33)].z += pose.brow * 0.059 + asym * 0.065;
             face[index(34)].z += pose.brow * 0.016 + asym * 0.028;
-            face[index(20)].z -= pose.tension * 0.041;
-            face[index(20)].x *= 1.0 - pose.tension * 0.14;
+            if self.style == Style::Classic {
+                face[index(20)].z -= pose.tension * 0.041;
+                face[index(20)].x *= 1.0 - pose.tension * 0.14;
+            }
         }
+        if self.style == Style::Macabro {
+            // The eyes/brows/head carry emotion. Only audio moves the seam:
+            // a small upper-lip lift, a larger jaw drop and symmetric width.
+            let open = mouth_open.clamp(0.0, 1.0);
+            let wide = mouth_width.clamp(0.0, 1.0);
+            face[5].z += open * 0.024;
+            for i in [6, 7] {
+                face[i].z -= open * 0.095;
+            }
+            for i in [20, self.mirror[20]] {
+                face[i].z -= open * 0.025;
+                face[i].x *= 1.0 + wide * 0.14 - open * 0.08;
+            }
+            for i in [30, self.mirror[30]] {
+                face[i].z += open * 0.016;
+                face[i].x *= 1.0 + wide * 0.14 - open * 0.08;
+            }
+            for i in [31, self.mirror[31]] {
+                face[i].z -= open * 0.079;
+                face[i].x *= 1.0 + wide * 0.14 - open * 0.08;
+            }
+            for i in [8, 9, 22, 23, self.mirror[22], self.mirror[23]] {
+                face[i].z -= open * 0.04;
+            }
+        } else {
         // La tensión se libera al abrir los labios, sin afectar la mandíbula.
         face[5].z -= pose.tension * 0.009;
         face[6].z += pose.tension * 0.005;
@@ -487,6 +530,7 @@ impl MaskMesh {
         for jaw in [22, 23] {
             face[jaw].z -= mouth_open * 0.045;
             face[self.mirror[jaw]].z -= mouth_open * 0.045;
+        }
         }
 
         let center_y = height * 0.5 + offset_y * (height * 0.25);
@@ -612,6 +656,25 @@ mod tests {
         assert!(moved[35].x > rest[35].x && moved[7].y > rest[7].y);
         assert_eq!(moved[37].x, rest[37].x);
         assert!(moved.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z_cam.is_finite()));
+    }
+
+    #[test]
+    fn macabro_mouth_is_a_straight_seam_even_with_emotion() {
+        let mut mesh = MaskMesh::with_style(Style::Macabro);
+        let closed_pose = AvatarState { smile: 0.9, frown: 0.7, tension: 0.8, ..Default::default() };
+        let closed = mesh.update_and_project(800., 600., &closed_pose);
+        for i in [5, 6, 7, 20, 30, 31, mesh.mirror[20], mesh.mirror[30], mesh.mirror[31]] {
+            assert!((closed[i].y - closed[5].y).abs() < 0.001);
+            assert_eq!(mesh.point_radius(i), 0.0);
+        }
+        let open = mesh.update_and_project(800., 600., &AvatarState {
+            mouth_open: 0.8, mouth_width: 0.4, ..Default::default()
+        });
+        assert!(open[5].y < closed[5].y && open[6].y > closed[6].y);
+        assert!(open[6].y - open[5].y > 15.0);
+        assert_eq!(open[35].y, closed[35].y);
+        let returned = mesh.update_and_project(800., 600., &closed_pose);
+        assert_eq!(returned[5].y, returned[31].y);
     }
 
 }
