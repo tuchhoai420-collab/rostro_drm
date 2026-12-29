@@ -1,8 +1,9 @@
+mod behavior;
 mod ipc;
 mod mask;
 mod render;
 
-use drm::buffer::DrmFourcc;
+use drm::buffer::{Buffer, DrmFourcc};
 use drm::control::{connector, Device as ControlDevice};
 use drm::Device;
 use std::fs::{File, OpenOptions};
@@ -33,12 +34,12 @@ fn open_drm_card() -> Card {
 }
 
 fn draw_avatar(
-    shared_state: &Mutex<ipc::AvatarState>,
+    shared_state: &Mutex<ipc::Runtime>,
     current: &mut ipc::AvatarState,
     mesh: &mut mask::MaskMesh,
     pixmap: &mut Pixmap,
 ) {
-    let target = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+    let target = shared_state.lock().map(|mut g| g.sample(Instant::now())).unwrap_or_default();
 
     current.follow(&target);
     let pts = mesh.update_and_project(pixmap.width() as f32, pixmap.height() as f32, current);
@@ -66,8 +67,8 @@ fn preview() -> std::io::Result<()> {
         .stdin(Stdio::piped())
         .spawn()?;
     let mut pipe = player.stdin.take().unwrap();
-    let shared_state = Arc::new(Mutex::new(ipc::AvatarState::default()));
-    ipc::spawn_ipc_listener(Arc::clone(&shared_state));
+    let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
+    let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
     let mut current = ipc::AvatarState::default();
     let mut mesh = mask::MaskMesh::new();
     let mut pixmap = Pixmap::new(640, 640).unwrap();
@@ -87,7 +88,30 @@ fn preview() -> std::io::Result<()> {
     }
 }
 
+fn headless(frames: usize) -> std::io::Result<()> {
+    let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
+    let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
+    let mut current = ipc::AvatarState::default();
+    let mut mesh = mask::MaskMesh::new();
+    let mut pixmap = Pixmap::new(640, 640).expect("pixmap");
+    let interval = Duration::from_nanos(1_000_000_000 / 60);
+    for _ in 0..frames {
+        let start = Instant::now();
+        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap);
+        std::thread::sleep(interval.saturating_sub(start.elapsed()));
+    }
+    Ok(())
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--headless") {
+        let frames = std::env::args().nth(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(600);
+        if let Err(e) = headless(frames) {
+            eprintln!("Error en modo headless: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--ventana") {
         if let Err(error) = preview() {
             eprintln!("Error al abrir la ventana con mpv: {error}");
@@ -143,8 +167,8 @@ fn main() {
     )
     .expect("No se pudo tomar control del CRTC");
 
-    let shared_state = Arc::new(Mutex::new(ipc::AvatarState::default()));
-    ipc::spawn_ipc_listener(Arc::clone(&shared_state));
+    let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
+    let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state)).expect("No se pudo iniciar IPC");
 
     let mut mesh = mask::MaskMesh::new();
     let mut pixmap = Pixmap::new(width, height).expect("No se pudo crear pixmap");
@@ -158,29 +182,24 @@ fn main() {
 
         draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap);
 
-        if let Ok(mut map) = card.map_dumb_buffer(&mut dbs[back]) {
-            let src = pixmap.data();
-            let dst = map.as_mut();
-            for (s, d) in src
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(dst.as_chunks_mut::<4>().0.iter_mut())
-            {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-                d[3] = 255;
+        let pitch = dbs[back].pitch() as usize;
+        let mut map = card.map_dumb_buffer(&mut dbs[back]).expect("No se pudo mapear el framebuffer");
+        let stride = width as usize * 4;
+        assert!(pitch >= stride, "Stride DRM inválido");
+        for (src, dst) in pixmap.data().chunks_exact(stride).zip(map.as_mut().chunks_exact_mut(pitch)) {
+            for (s, d) in src.chunks_exact(4).zip(dst[..stride].chunks_exact_mut(4)) {
+                d.copy_from_slice(&[s[2], s[1], s[0], 255]);
             }
         }
+        drop(map);
 
-        let _ = card.set_crtc(
+        card.set_crtc(
             crtc_handle,
             Some(fbs[back]),
             (0, 0),
             &[con_info.handle()],
             Some(mode),
-        );
+        ).expect("No se pudo actualizar el CRTC");
         front = back;
 
         let elapsed = loop_start.elapsed();

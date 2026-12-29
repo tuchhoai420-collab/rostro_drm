@@ -12,7 +12,9 @@ from pathlib import Path
 from gestos import Gestures, INTENTIONS
 from voz import DEFAULT_MODEL, Lips, play, synthesize
 
-SOCK_PATH = os.environ.get("ROSTRO_SOCKET", "/tmp/rostro_ia.sock")
+from ipc_path import socket_path
+
+SOCK_PATH = socket_path()
 
 
 class MotionBrain:

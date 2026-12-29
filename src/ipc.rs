@@ -2,12 +2,36 @@ use serde::Deserialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixDatagram;
-use std::path::Path;
+use std::path::PathBuf;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use crate::behavior::{Engine, Envelope};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const SOCKET_PATH: &str = "/tmp/rostro_ia.sock";
+pub fn socket_path() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("ROSTRO_SOCKET") {
+        return Ok(PathBuf::from(path));
+    }
+    let root = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR or HOME required"))?;
+    fs::create_dir_all(&root)?;
+    let dir = root.join("rostro");
+    use std::os::unix::fs::DirBuilderExt;
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "rostro runtime directory must be private (0700)"));
+    }
+    Ok(dir.join("rostro.sock"))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -85,68 +109,135 @@ impl AvatarState {
     }
 }
 
-pub fn spawn_ipc_listener(shared: Arc<Mutex<AvatarState>>) {
-    thread::spawn(move || {
-        let custom = std::env::var_os("ROSTRO_SOCKET");
-        let path = custom
-            .as_deref()
-            .map(Path::new)
-            .unwrap_or_else(|| Path::new(SOCKET_PATH));
-        if custom.is_none() && path.exists() {
-            let _ = fs::remove_file(path);
-        }
+/// Last legacy frame wins for compatibility; versioned events return to native behavior.
+pub struct Runtime {
+    engine: Engine,
+    legacy: Option<AvatarState>,
+}
 
-        let socket = match UnixDatagram::bind(path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("[IPC] Error creando socket {}: {}", path.display(), e);
-                return;
+impl Runtime {
+    pub fn new() -> Self {
+        Self { engine: Engine::new(Instant::now()), legacy: None }
+    }
+
+    pub fn sample(&mut self, now: Instant) -> AvatarState {
+        if let Some(pose) = &self.legacy {
+            if pose.last_update.is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_millis(250)) {
+                return pose.clone();
             }
-        };
-        if custom.is_none() {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o666));
+            if pose.last_update.is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_secs(2)) {
+                let mut stale = pose.clone();
+                stale.mouth_open = 0.0;
+                stale.mouth_width = 0.0;
+                stale.blink = 0.0;
+                return stale;
+            }
+            self.legacy = None;
         }
-        let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
-        eprintln!("[IPC] Escuchando en {}", path.display());
+        self.engine.sample(now)
+    }
 
-        let mut buf = [0u8; 1024];
-        loop {
+    fn receive(&mut self, packet: &[u8], now: Instant) -> Result<(), &'static str> {
+        let value: serde_json::Value = serde_json::from_slice(packet).map_err(|_| "invalid JSON")?;
+        if value.get("version").is_some() || value.get("type").is_some() {
+            let event: Envelope = serde_json::from_value(value).map_err(|_| "invalid event")?;
+            self.engine.apply(event, now)?;
+            self.legacy = None;
+            return Ok(());
+        }
+        if !value.is_object() || value.get("mouth_open").is_none() || value.get("state").is_none() {
+            return Err("invalid legacy pose");
+        }
+        let mut p: AvatarState = serde_json::from_value(value).map_err(|_| "invalid pose")?;
+        p.mouth_open = p.mouth_open.clamp(0.0, 1.0);
+        p.mouth_width = p.mouth_width.clamp(0.0, 1.0);
+        p.pulse = p.pulse.clamp(0.1, 1.8);
+        p.yaw = p.yaw.clamp(-1.0, 1.0);
+        p.pitch = p.pitch.clamp(-0.8, 0.8);
+        p.roll = p.roll.clamp(-0.5, 0.5);
+        p.smile = p.smile.clamp(0.0, 1.0);
+        p.tension = p.tension.clamp(0.0, 1.0);
+        p.gaze_x = p.gaze_x.clamp(-1.0, 1.0);
+        p.gaze_y = p.gaze_y.clamp(-1.0, 1.0);
+        p.lids = p.lids.clamp(-1.0, 1.0);
+        p.asymmetry = p.asymmetry.clamp(-1.0, 1.0);
+        p.brow = p.brow.clamp(-1.0, 1.0);
+        p.blink = p.blink.clamp(0.0, 1.0);
+        p.visibility = p.visibility.clamp(0.0, 1.0);
+        p.offset_y = p.offset_y.clamp(-1.0, 1.0);
+        p.last_update = Some(now);
+        self.legacy = Some(p);
+        Ok(())
+    }
+}
+
+pub struct Listener {
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+    path: PathBuf,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn spawn_ipc_listener(shared: Arc<Mutex<Runtime>>) -> io::Result<Listener> {
+    let path = socket_path()?;
+    // Do not unlink an existing endpoint: a second daemon must not steal it.
+    let socket = UnixDatagram::bind(&path)?;
+    if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .and_then(|_| socket.set_read_timeout(Some(Duration::from_millis(50)))) {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    eprintln!("[IPC] Escuchando en {}", path.display());
+    let stop = Arc::new(AtomicBool::new(false));
+    let running = Arc::clone(&stop);
+    let worker = thread::spawn(move || {
+        // Receive one extra byte so oversize/truncated frames are never interpreted.
+        let mut buf = [0u8; 4097];
+        while !running.load(Ordering::Acquire) {
             match socket.recv(&mut buf) {
-                Ok(n) if n > 0 => {
-                    if let Ok(parsed) = serde_json::from_slice::<AvatarState>(&buf[..n]) {
-                        if let Ok(mut guard) = shared.lock() {
-                            guard.mouth_open = parsed.mouth_open.clamp(0.0, 1.0);
-                            guard.mouth_width = parsed.mouth_width.clamp(0.0, 1.0);
-                            guard.pulse = parsed.pulse.clamp(0.1, 1.8);
-                            guard.yaw = parsed.yaw.clamp(-1.0, 1.0);
-                            guard.pitch = parsed.pitch.clamp(-0.8, 0.8);
-                            guard.roll = parsed.roll.clamp(-0.5, 0.5);
-                            guard.smile = parsed.smile.clamp(0.0, 1.0);
-                            guard.tension = parsed.tension.clamp(0.0, 1.0);
-                            guard.gaze_y = parsed.gaze_y.clamp(-1.0, 1.0);
-                            guard.gaze_x = parsed.gaze_x.clamp(-1.0, 1.0);
-                            guard.lids = parsed.lids.clamp(-1.0, 1.0);
-                            guard.asymmetry = parsed.asymmetry.clamp(-1.0, 1.0);
-                            guard.brow = parsed.brow.clamp(-1.0, 1.0);
-                            guard.blink = parsed.blink.clamp(0.0, 1.0);
-                            guard.visibility = parsed.visibility.clamp(0.0, 1.0);
-                            guard.offset_y = parsed.offset_y.clamp(-1.0, 1.0);
-                            if !parsed.state.is_empty() {
-                                guard.state = parsed.state;
-                            }
-                            guard.last_update = Some(Instant::now());
-                        }
+                Ok(n) if n > 0 && n <= 4096 => {
+                    if let Ok(mut guard) = shared.lock() {
+                        let _ = guard.receive(&buf[..n], Instant::now());
                     }
                 }
-                _ => {}
+                Ok(_) => {},
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {},
+                Err(e) => {
+                    eprintln!("[IPC] Error: {e}");
+                    break;
+                }
             }
         }
     });
+    Ok(Listener { stop, worker: Some(worker), path })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_protocol_and_legacy_handoff() {
+        let now = Instant::now();
+        let mut rt = Runtime::new();
+        rt.receive(br#"{"state":"hablando","mouth_open":0.8}"#, now).unwrap();
+        assert_eq!(rt.sample(now).mouth_open, 0.8);
+        assert_eq!(rt.sample(now + Duration::from_secs(1)).mouth_open, 0.0);
+        assert_eq!(rt.sample(now + Duration::from_secs(3)).state, "reposo");
+        rt.receive(br#"{"version":1,"type":"state","phase":"thinking"}"#, now).unwrap();
+        assert_eq!(rt.sample(now).state, "pensando");
+        assert!(rt.receive(br#"{"version":2,"type":"reset"}"#, now).is_err());
+        assert!(rt.receive(br#"{"nonsense":true}"#, now).is_err());
+    }
 
     #[test]
     fn interrupted_speech_releases_the_lips() {

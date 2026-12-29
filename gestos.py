@@ -56,7 +56,7 @@ class Gestures:
     def prepare(self, text):
         """Señales de la frase. No se le piden ángulos ni tiempos al modelo."""
         self.question = "?" in text or "¿" in text
-        self.negation = bool(re.match(r"^(no\\b|nunca\\b|tampoco\\b)", text.strip(" ¡¿").lower()))
+        self.negation = bool(re.match(r"^(no\b|nunca\b|tampoco\b)", text.strip(" ¡¿").lower()))
         self.accent_at = None
         self.last_sound = None
 

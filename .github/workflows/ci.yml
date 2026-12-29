@@ -1,0 +1,28 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rust tests
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Python tests (no TTS models)
+        run: python -m unittest -v test_contexto test_native test_avatar.AvatarTest.test_single_writer_and_cleanup test_avatar.AvatarTest.test_same_voice_different_gestures
+      - name: Headless smoke test (no GPU required)
+        run: |
+          cargo build --locked
+          dir="$(mktemp -d)"
+          ROSTRO_SOCKET="$dir/rostro.sock" target/debug/rostro_drm --headless 30
+          test ! -e "$dir/rostro.sock"
+          rmdir "$dir"

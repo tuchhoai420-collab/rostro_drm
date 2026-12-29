@@ -31,7 +31,7 @@ Usá `neutral`, `curiosidad`, `duda` o `entusiasmo`. La intención controla los 
 
 ## Partes intercambiables
 
-- `motion_brain.py` serializa los turnos y envía la pose a 60 Hz por `/tmp/rostro_ia.sock`. El modelo de IA solo entrega texto o estado e intención.
+- `motion_brain.py` serializa los turnos y envía la pose a 60 Hz por el socket local privado (ver abajo). El modelo de IA solo entrega texto o estado e intención.
 - `voz.py` usa el comando local `ptts` y el modelo español almacenado en caché. Para otro sintetizador, pasá a `MotionBrain(tts=...)` una función que reciba texto, ruta de salida, modelo y voz, y escriba un WAV PCM de 16 bits. Para elegir otro reproductor, pasá `player`, que recibe la ruta y una función para comunicar los labios mientras suena la voz. La reproducción incluida requiere Python con PyGObject, GStreamer 1.0, playbin, wavparse y una salida de audio. La apertura se estima por energía y el ancho por las variaciones entre muestras. Es una aproximación acústica sin reconocimiento de fonemas.
 - `gestos.py` combina la expresión, las pausas y los acentos con la postura de la cabeza. Los ángulos se expresan en radianes. Para agregar intenciones editá `INTENTIONS`.
 - `src/ipc.rs` recibe las poses. `src/mask.rs` las aplica a los vértices y `src/render.rs` dibuja la malla. El receptor cierra los labios si el emisor deja de enviar cuadros por 250 ms.
@@ -45,3 +45,74 @@ ROSTRO_TEST_TTS=1 python -m unittest discover -v
 ```
 
 La prueba de voz sintetiza español localmente, reproduce con un reloj de audio silencioso y comprueba los mensajes en un socket temporal. Para omitir la síntesis, quitá la variable ROSTRO_TEST_TTS.
+
+## Motor autónomo (experimental)
+
+El renderizador Rust mantiene un motor conductual nativo que puede funcionar
+sin ningún cliente ni modelo. El cliente anterior sigue disponible; para no
+enviar poses desde Python, usá el cliente semántico nuevo.
+
+```sh
+cargo build --release --locked
+# Terminal 1: escritorio
+./target/release/rostro_drm --ventana
+# O consola DRM: ./target/release/rostro_drm
+# Terminal 2: cliente opcional
+python rostro_client.py "Hola, soy un rostro autónomo."
+python rostro_client.py --intencion curiosidad "¿Cómo estás?"
+python rostro_client.py --ia
+python rostro_client.py --json
+```
+
+El cliente semántico no genera cuadros de animación. Solo envía estados,
+estímulos emocionales y muestras acústicas. El modelo sigue siendo opcional:
+el proceso Rust genera, mezcla y recupera los movimientos. La intención puede
+omitirse. El cliente legacy `motion_brain.py` conserva sus modos y expresiones;
+su última pose expira después de dos segundos sin actualizaciones.
+
+Socket privado: `$XDG_RUNTIME_DIR/rostro/rostro.sock` o
+`$HOME/.cache/rostro/rostro.sock` si XDG_RUNTIME_DIR no existe. El directorio
+se crea con modo 0700 y el socket con modo 0600. Para usar un socket en una
+ruta propia, definí ROSTRO_SOCKET igual en ambos procesos. El servidor no
+elimina automáticamente sockets existentes. Tras una terminación abrupta,
+verificá que el proceso anterior ya no exista antes de retirar el socket
+obsoleto. Nunca uses una ruta pública para instancias privilegiadas.
+
+### Protocolo local v1
+
+Datagramas UTF-8 JSON, máximo 4096 bytes. No hay una respuesta por datagrama:
+el éxito del envío significa que el kernel aceptó el paquete, no que la
+aplicación lo procesó. El receptor rechaza versiones y valores inválidos.
+Ejemplos:
+
+```jsonl
+{"version":1,"type":"state","phase":"listening"}
+{"version":1,"type":"stimulus","valence":0.6,"activation":0.4,"dominance":0.1}
+{"version":1,"type":"state","phase":"speaking","intention":"curiosidad"}
+{"version":1,"type":"audio","opening":0.55,"width":0.3,"onset":0.1}
+{"version":1,"type":"state","phase":"resting"}
+{"version":1,"type":"reset"}
+```
+
+Fases: idle (oculto), resting, listening, thinking, speaking.
+Los estímulos admiten valence/dominance [-1,1] y activation [0,1].
+Los rasgos acústicos admiten [0,1]. Si se interrumpe el audio, la boca se
+cierra y el estado retorna a reposo. El modelo interno tiene recuperación
+homeostática; las expresiones no constituyen reconocimiento emocional.
+
+### Pruebas y límites
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+python -m unittest -v test_contexto test_native
+# En Linux con sockets Unix permitidos:
+python -m unittest -v test_avatar.AvatarTest.test_single_writer_and_cleanup test_avatar.AvatarTest.test_same_voice_different_gestures
+# Smoke test sin pantalla, 120 cuadros:
+./target/release/rostro_drm --headless 120
+```
+
+Esta primera migración no implementa todavía streaming TTS, visemas, percepción
+por cámara, perfiles persistentes, un backend Wayland nativo ni page flips KMS.
+El render y el análisis acústico originales siguen disponibles. La compilación
+Rust y la validación con hardware deben completarse en el equipo objetivo.
