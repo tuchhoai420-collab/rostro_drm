@@ -143,6 +143,16 @@ class NativeBrain:
         else:
             self.set_state(event["estado"], event.get("intencion"))
 
+    def demo_emotions(self):
+        """Seven silent interpretations; native engine owns all timing/poses."""
+        for intent in ("curiosidad", "orgullo", "confusion", "nervios",
+                       "cariño", "enojo", "tristeza"):
+            print(f"Emoción: {intent}", flush=True)
+            self.set_state("reposo", intent)
+            self.wait(6.0 if intent == "tristeza" else 3.0)
+            self.set_state("reposo", "neutral")
+            self.wait(2.0)
+
     def wait(self, seconds):
         time.sleep(seconds)
 
@@ -164,18 +174,21 @@ def main():
     parser.add_argument("--ia", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--demo-emociones", action="store_true", help="Prueba expresiones sin TTS ni IA")
     parser.add_argument("--intencion", choices=INTENTIONS)
     parser.add_argument("texto", nargs="*")
     args = parser.parse_args()
-    if sum((args.ia, args.json, args.demo)) > 1:
+    if sum((args.ia, args.json, args.demo, args.demo_emociones)) > 1:
         parser.error("Elegí un único modo.")
-    if (args.json or args.demo) and args.texto:
+    if (args.json or args.demo or args.demo_emociones) and args.texto:
         parser.error("El modo elegido no admite texto posicional.")
     try:
         with NativeBrain() as brain:
             if args.ia:
                 from ia_local import chat
                 chat(brain, args.texto)
+            elif args.demo_emociones:
+                brain.demo_emotions()
             elif args.demo:
                 for intent, phrase in (
                     ("curiosidad", "¿Cómo estás?"),

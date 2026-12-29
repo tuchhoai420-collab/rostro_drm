@@ -100,6 +100,37 @@ Los rasgos acústicos admiten [0,1]. Si se interrumpe el audio, la boca se
 cierra y el estado retorna a reposo. El modelo interno tiene recuperación
 homeostática; las expresiones no constituyen reconocimiento emocional.
 
+### Motor expresivo autónomo (segunda iteración)
+
+El motor nativo distingue la intención de sus nueve canales expresivos:
+sonrisa, comisuras descendentes, cejas, párpados, tensión, pitch, roll,
+mirada vertical y quietud. Los perfiles se interpolan y se recuperan a
+velocidades diferentes. Un estado afectivo de recuperación lenta conserva
+parte de las emociones anteriores durante la ejecución. No interpreta estados
+mentales humanos ni almacena conversaciones.
+
+- Las fases de conversación conservan el afecto al pasar del pensamiento al
+  habla o al silencio; los labios siguen exclusivamente las muestras acústicas.
+- Las fijaciones de mirada tienen duración y variación acotadas; la cabeza
+  sigue a los ojos con una respuesta más lenta.
+- Los parpadeos y la movilidad cambian con la activación y la quietud.
+  Los acentos acústicos producen pequeños movimientos con un límite de frecuencia.
+- El perfil de personalidad se selecciona al iniciar Rust:
+  `ROSTRO_PERSONALITY=natural` (predeterminado), `calma` o `expresiva`.
+  La configuración permanece durante reset; el afecto no persiste al reiniciar.
+- Se reutiliza el búfer de proyección de la malla. No se añaden dependencias ni
+  se ejecuta otro modelo neuronal.
+
+Prueba visual desde una segunda sesión SSH, con el rostro ya ejecutándose
+y el mismo usuario y socket:
+
+```sh
+python rostro_client.py --demo-emociones
+```
+
+Recorre las siete emociones sin sintetizar voz, sin IA y sin transmitir poses.
+Para probar una intención con voz sigue disponible `--intencion`.
+
 ### Pruebas y límites
 
 ```sh
@@ -112,7 +143,7 @@ python -m unittest -v test_avatar.AvatarTest.test_single_writer_and_cleanup test
 ./target/release/rostro_drm --headless 120
 ```
 
-Esta primera migración no implementa todavía streaming TTS, visemas, percepción
-por cámara, perfiles persistentes, un backend Wayland nativo ni page flips KMS.
+Esta iteración no implementa todavía streaming TTS, visemas, percepción
+por cámara, persistencia de afecto entre reinicios, un backend Wayland nativo ni page flips KMS.
 El render y el análisis acústico originales siguen disponibles. La compilación
 Rust y la validación con hardware deben completarse en el equipo objetivo.

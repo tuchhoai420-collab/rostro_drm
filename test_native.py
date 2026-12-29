@@ -66,6 +66,18 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(t.events[0], (
                 {"type": "stimulus", "valence": .6, "activation": .3, "dominance": -.2}, False))
 
+    def test_silent_demo_sends_only_semantic_states(self):
+        t = Transport()
+        with NativeBrain(transport=t) as brain:
+            brain.wait = lambda _: None
+            brain.demo_emotions()
+            events = [event for event, _ in t.events]
+        self.assertEqual([e["intention"] for e in events[::2]],
+                         ["curiosidad", "orgullo", "confusion", "nervios",
+                          "cariño", "enojo", "tristeza"])
+        self.assertTrue(all(e["type"] == "state" for e in events))
+
+
 
 if __name__ == "__main__":
     unittest.main()

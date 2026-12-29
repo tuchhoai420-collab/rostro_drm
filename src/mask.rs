@@ -334,12 +334,19 @@ impl MaskMesh {
         }
     }
 
+    #[cfg(test)]
     pub fn update_and_project(
         &mut self,
         width: f32,
         height: f32,
         pose: &AvatarState,
     ) -> Vec<ProjectedPoint> {
+        let mut points = Vec::new();
+        self.project_into(width, height, pose, &mut points);
+        points
+    }
+
+    pub fn project_into(&mut self, width: f32, height: f32, pose: &AvatarState, points: &mut Vec<ProjectedPoint>) {
         let AvatarState {
             yaw,
             pitch,
@@ -366,7 +373,7 @@ impl MaskMesh {
         for side in [1.0, -1.0] {
             let index = |i: usize| if side > 0.0 { i } else { self.mirror[i] };
             let mid = (face[index(14)].z + face[index(16)].z) * 0.5;
-            let aperture = (1.0 + pose.lids * 0.52) * (1.0 - pose.blink);
+            let aperture = (1.0 + pose.lids * 0.52 + side * pose.asymmetry * 0.12).clamp(0.35, 1.7) * (1.0 - pose.blink);
             for i in [15, 17] {
                 let lid = &mut face[index(i)];
                 lid.z = mid + (lid.z - mid) * aperture;
@@ -393,12 +400,12 @@ impl MaskMesh {
         face[8].z -= mouth_open * 0.053;
         face[9].z -= mouth_open * 0.053;
         for corner in [20, self.mirror[20]] {
-            face[corner].z += smile * 0.069 - mouth_open * 0.018;
+            face[corner].z += smile * 0.069 - pose.frown * 0.060 - mouth_open * 0.018;
             face[corner].x *= 1.0 + smile * 0.085 + mouth_width * 0.19 - mouth_open * 0.09;
         }
         for i in [30, 31] {
             for lip in [i, self.mirror[i]] {
-                face[lip].z += smile * 0.015;
+                face[lip].z += smile * 0.015 - pose.frown * 0.012;
                 face[lip].z += mouth_open * if i == 30 { 0.013 } else { -0.071 };
                 face[lip].x *= 1.0 + mouth_width * 0.16 - mouth_open * 0.1;
             }
@@ -410,9 +417,8 @@ impl MaskMesh {
 
         let center_y = height * 0.5 + offset_y * (height * 0.25);
 
-        self.work_verts
-            .iter()
-            .map(|v| {
+        points.clear();
+        points.extend(self.work_verts.iter().map(|v| {
                 // Roll (eje Z pantalla / Y local frontal)
                 let xr = v.x * cz - v.z * sz;
                 let zr = v.x * sz + v.z * cz;
@@ -435,8 +441,7 @@ impl MaskMesh {
                     y: center_y - z2 * scale,
                     z_cam,
                 }
-            })
-            .collect()
+            }));
     }
 }
 
@@ -505,4 +510,14 @@ mod tests {
         assert_eq!(closed[7].y, rest[7].y);
         assert_eq!(open[14].y, rest[14].y);
     }
+    #[test]
+    fn frown_does_not_open_mouth_or_move_eyes() {
+        let mut mesh = MaskMesh::new();
+        let rest = mesh.update_and_project(800., 600., &AvatarState::default());
+        let sad = mesh.update_and_project(800., 600., &AvatarState { frown: 1., ..Default::default() });
+        assert!(sad[20].y > rest[20].y);
+        assert_eq!(sad[5].y, rest[5].y);
+        assert_eq!(sad[35].y, rest[35].y);
+    }
+
 }

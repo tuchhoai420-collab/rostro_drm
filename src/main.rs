@@ -38,12 +38,13 @@ fn draw_avatar(
     current: &mut ipc::AvatarState,
     mesh: &mut mask::MaskMesh,
     pixmap: &mut Pixmap,
+    points: &mut Vec<mask::ProjectedPoint>,
 ) {
     let target = shared_state.lock().map(|mut g| g.sample(Instant::now())).unwrap_or_default();
 
     current.follow(&target);
-    let pts = mesh.update_and_project(pixmap.width() as f32, pixmap.height() as f32, current);
-    render::draw_frame(pixmap, mesh, &pts, current.pulse, current.visibility);
+    mesh.project_into(pixmap.width() as f32, pixmap.height() as f32, current, points);
+    render::draw_frame(pixmap, mesh, points, current.pulse, current.visibility);
 }
 
 fn preview() -> std::io::Result<()> {
@@ -71,11 +72,12 @@ fn preview() -> std::io::Result<()> {
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
     let mut current = ipc::AvatarState::default();
     let mut mesh = mask::MaskMesh::new();
+    let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(640, 640).unwrap();
     let interval = Duration::from_nanos(1_000_000_000 / 60);
     loop {
         let start = Instant::now();
-        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap);
+        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap, &mut points);
         if let Err(error) = pipe.write_all(pixmap.data()) {
             player.wait()?;
             return if error.kind() == std::io::ErrorKind::BrokenPipe {
@@ -93,11 +95,12 @@ fn headless(frames: usize) -> std::io::Result<()> {
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
     let mut current = ipc::AvatarState::default();
     let mut mesh = mask::MaskMesh::new();
+    let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(640, 640).expect("pixmap");
     let interval = Duration::from_nanos(1_000_000_000 / 60);
     for _ in 0..frames {
         let start = Instant::now();
-        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap);
+        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap, &mut points);
         std::thread::sleep(interval.saturating_sub(start.elapsed()));
     }
     Ok(())
@@ -171,6 +174,7 @@ fn main() {
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state)).expect("No se pudo iniciar IPC");
 
     let mut mesh = mask::MaskMesh::new();
+    let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(width, height).expect("No se pudo crear pixmap");
     let frame_time = Duration::from_nanos(1_000_000_000 / 60);
 
@@ -180,15 +184,15 @@ fn main() {
         let loop_start = Instant::now();
         let back = 1 - front;
 
-        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap);
+        draw_avatar(&shared_state, &mut current, &mut mesh, &mut pixmap, &mut points);
 
         let pitch = dbs[back].pitch() as usize;
         let mut map = card.map_dumb_buffer(&mut dbs[back]).expect("No se pudo mapear el framebuffer");
         let stride = width as usize * 4;
         assert!(pitch >= stride, "Stride DRM inválido");
         for (src, dst) in pixmap.data().chunks_exact(stride).zip(map.as_mut().chunks_exact_mut(pitch)) {
-            for (s, d) in src.chunks_exact(4).zip(dst[..stride].chunks_exact_mut(4)) {
-                d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+            for (s, d) in src.as_chunks::<4>().0.iter().zip(dst[..stride].as_chunks_mut::<4>().0.iter_mut()) {
+                *d = [s[2], s[1], s[0], 255];
             }
         }
         drop(map);

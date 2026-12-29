@@ -5,7 +5,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use crate::behavior::{Engine, Envelope};
+use crate::behavior::{Engine, Envelope, Personality};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,6 +43,7 @@ pub struct AvatarState {
     pub pitch: f32,
     pub roll: f32,
     pub smile: f32,
+    pub frown: f32,
     pub tension: f32,
     pub gaze_y: f32,
     pub gaze_x: f32,
@@ -67,6 +68,7 @@ impl Default for AvatarState {
             pitch: 0.0,
             roll: 0.0,
             smile: 0.0,
+            frown: 0.0,
             tension: 0.0,
             gaze_y: 0.0,
             gaze_x: 0.0,
@@ -97,6 +99,7 @@ impl AvatarState {
         self.pitch += (target.pitch - self.pitch) * 0.12;
         self.roll += (target.roll - self.roll) * 0.10;
         self.smile += (target.smile - self.smile) * 0.12;
+        self.frown += (target.frown - self.frown) * 0.12;
         self.blink = if stale { 0.0 } else { target.blink };
         self.gaze_x += (target.gaze_x - self.gaze_x) * 0.58;
         self.gaze_y += (target.gaze_y - self.gaze_y) * 0.58;
@@ -117,7 +120,12 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new() -> Self {
-        Self { engine: Engine::new(Instant::now()), legacy: None }
+        let now = Instant::now();
+        let engine = match std::env::var("ROSTRO_PERSONALITY") {
+            Ok(name) => Engine::with_personality(now, Personality::from_name(&name)),
+            Err(_) => Engine::new(now),
+        };
+        Self { engine, legacy: None }
     }
 
     pub fn sample(&mut self, now: Instant) -> AvatarState {
@@ -156,6 +164,7 @@ impl Runtime {
         p.pitch = p.pitch.clamp(-0.8, 0.8);
         p.roll = p.roll.clamp(-0.5, 0.5);
         p.smile = p.smile.clamp(0.0, 1.0);
+        p.frown = p.frown.clamp(0.0, 1.0);
         p.tension = p.tension.clamp(0.0, 1.0);
         p.gaze_x = p.gaze_x.clamp(-1.0, 1.0);
         p.gaze_y = p.gaze_y.clamp(-1.0, 1.0);
