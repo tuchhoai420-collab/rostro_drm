@@ -71,7 +71,7 @@ fn preview() -> std::io::Result<()> {
     let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
     let mut current = ipc::AvatarState::default();
-    let mut mesh = mask::MaskMesh::new();
+    let mut mesh = mask::MaskMesh::configured();
     let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(640, 640).unwrap();
     let interval = Duration::from_nanos(1_000_000_000 / 60);
@@ -94,7 +94,7 @@ fn headless(frames: usize) -> std::io::Result<()> {
     let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state))?;
     let mut current = ipc::AvatarState::default();
-    let mut mesh = mask::MaskMesh::new();
+    let mut mesh = mask::MaskMesh::configured();
     let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(640, 640).expect("pixmap");
     let interval = Duration::from_nanos(1_000_000_000 / 60);
@@ -173,7 +173,7 @@ fn main() {
     let shared_state = Arc::new(Mutex::new(ipc::Runtime::new()));
     let _listener = ipc::spawn_ipc_listener(Arc::clone(&shared_state)).expect("No se pudo iniciar IPC");
 
-    let mut mesh = mask::MaskMesh::new();
+    let mut mesh = mask::MaskMesh::configured();
     let mut points = Vec::with_capacity(64);
     let mut pixmap = Pixmap::new(width, height).expect("No se pudo crear pixmap");
     let frame_time = Duration::from_nanos(1_000_000_000 / 60);

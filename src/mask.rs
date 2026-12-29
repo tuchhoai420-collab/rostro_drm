@@ -14,17 +14,37 @@ pub struct ProjectedPoint {
     pub z_cam: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    Classic,
+    Macabro,
+}
+
 pub struct MaskMesh {
     base_verts: Vec<Vec3>,
     work_verts: Vec<Vec3>,
     mirror: Vec<usize>,
     pupil_radius: f32,
+    style: Style,
     pub edges: Vec<(usize, usize, bool)>,
 }
 
 impl MaskMesh {
     pub fn new() -> Self {
-        let half_verts: Vec<Vec3> = vec![
+        Self::with_style(Style::Classic)
+    }
+
+    /// Geometry only: the same behavioral state drives either face.
+    pub fn configured() -> Self {
+        if matches!(std::env::var("ROSTRO_STYLE").as_deref(), Ok("macabro")) {
+            Self::with_style(Style::Macabro)
+        } else {
+            Self::new()
+        }
+    }
+
+    fn with_style(style: Style) -> Self {
+        let mut half_verts: Vec<Vec3> = vec![
             Vec3 {
                 x: 0.00,
                 y: -0.17,
@@ -209,7 +229,7 @@ impl MaskMesh {
             },
         ];
 
-        let half_edges: &[(usize, usize, bool)] = &[
+        let mut half_edges: Vec<(usize, usize, bool)> = vec![
             (32, 33, true),
             (33, 34, true),
             (0, 10, true),
@@ -280,6 +300,54 @@ impl MaskMesh {
             (9, 23, false),
         ];
 
+        if style == Style::Macabro {
+            // Keep all the original landmark indices, including the
+            // articulated eyes, brows, lips and jaw. Add only static
+            // orbital and cheek anatomy around those landmarks.
+            half_verts[0].z = 0.68;
+            half_verts[10] = Vec3 { x: 0.21, y: -0.20, z: 0.60 };
+            half_verts[24] = Vec3 { x: 0.36, y: -0.09, z: 0.49 };
+            half_verts[25] = Vec3 { x: 0.43, y: -0.03, z: 0.27 };
+            half_verts[26] = Vec3 { x: 0.37, y: 0.015, z: 0.07 };
+            half_verts[27] = Vec3 { x: 0.33, y: -0.015, z: -0.19 };
+            half_verts[28] = Vec3 { x: 0.235, y: -0.07, z: -0.44 };
+            half_verts[29] = Vec3 { x: 0.085, y: -0.12, z: -0.61 };
+            half_verts[9].z = -0.665;
+            half_verts[8].z = -0.50;
+            half_verts[23] = Vec3 { x: 0.14, y: -0.21, z: -0.49 };
+            half_verts[21] = Vec3 { x: 0.30, y: -0.10, z: -0.15 };
+            // Hollow look: recess eyes and keep the eyebrow ridges forward.
+            for index in [14, 15, 16, 17, 35] {
+                half_verts[index].y += 0.055;
+            }
+            half_verts[32] = Vec3 { x: 0.064, y: -0.29, z: 0.235 };
+            half_verts[33] = Vec3 { x: 0.19, y: -0.25, z: 0.31 };
+            half_verts[34] = Vec3 { x: 0.35, y: -0.19, z: 0.245 };
+            half_verts[3].y = -0.44;
+            half_verts[18].x = 0.075;
+            half_verts[20].x = 0.15;
+            // 36..43: angular sockets, pronounced cheekbones and temple.
+            half_verts.extend([
+                Vec3 { x: 0.056, y: -0.27, z: 0.155 },
+                Vec3 { x: 0.105, y: -0.24, z: 0.315 },
+                Vec3 { x: 0.335, y: -0.18, z: 0.32 },
+                Vec3 { x: 0.365, y: -0.13, z: 0.155 },
+                Vec3 { x: 0.285, y: -0.26, z: 0.015 },
+                Vec3 { x: 0.12, y: -0.29, z: 0.045 },
+                Vec3 { x: 0.37, y: -0.08, z: 0.035 },
+                Vec3 { x: 0.245, y: -0.095, z: -0.215 },
+            ]);
+            half_edges.extend([
+                (36, 37, true), (37, 38, true), (38, 39, true),
+                (39, 40, true), (40, 41, true), (41, 36, true),
+                (40, 42, true), (42, 26, true), (42, 43, true),
+                (43, 28, true), (43, 21, false), (43, 20, false),
+                (36, 14, false), (37, 32, false), (38, 34, false),
+                (39, 16, false), (40, 17, false), (41, 18, false),
+                (38, 24, false), (39, 25, false), (40, 19, false),
+            ]);
+        }
+
         let mut verts = half_verts.clone();
         let mut mirror_map = Vec::with_capacity(half_verts.len());
 
@@ -298,7 +366,7 @@ impl MaskMesh {
         }
 
         let mut edge_map: BTreeMap<(usize, usize), bool> = BTreeMap::new();
-        for &(a, b, is_main) in half_edges {
+        for &(a, b, is_main) in &half_edges {
             let k1 = (a.min(b), a.max(b));
             edge_map
                 .entry(k1)
@@ -322,6 +390,7 @@ impl MaskMesh {
             work_verts,
             mirror: mirror_map,
             pupil_radius: 4.0,
+            style,
             edges,
         }
     }
@@ -329,6 +398,8 @@ impl MaskMesh {
     pub fn point_radius(&self, index: usize) -> f32 {
         if index == 35 || index == self.mirror[35] {
             self.pupil_radius
+        } else if self.style == Style::Macabro {
+            1.5
         } else {
             2.2
         }
@@ -367,7 +438,9 @@ impl MaskMesh {
         self.work_verts.copy_from_slice(&self.base_verts);
 
         // Índices de la media cara. El vértice 6 es la línea entre ambos labios.
-        self.pupil_radius = (width.min(height) * 0.008).clamp(3.0, 9.0) * (1.0 - pose.blink);
+        let pupil_scale = if self.style == Style::Macabro { 0.58 } else { 1.0 };
+        self.pupil_radius = (width.min(height) * 0.008).clamp(3.0, 9.0)
+            * pupil_scale * (1.0 - pose.blink);
         let face = &mut self.work_verts;
         // Ambos párpados se encuentran sobre la línea de las comisuras del ojo.
         for side in [1.0, -1.0] {
@@ -377,7 +450,8 @@ impl MaskMesh {
             for i in [15, 17] {
                 let lid = &mut face[index(i)];
                 lid.z = mid + (lid.z - mid) * aperture;
-                lid.y = -0.23 + (lid.y + 0.23) * (1.0 - pose.blink);
+                let lid_plane = if self.style == Style::Macabro { -0.175 } else { -0.23 };
+                lid.y = lid_plane + (lid.y - lid_plane) * (1.0 - pose.blink);
             }
             let pupil = &mut face[index(35)];
             pupil.x += pose.gaze_x * 0.063 * (1.0 - pose.blink);
@@ -518,6 +592,26 @@ mod tests {
         assert!(sad[20].y > rest[20].y);
         assert_eq!(sad[5].y, rest[5].y);
         assert_eq!(sad[35].y, rest[35].y);
+    }
+
+    #[test]
+    fn macabro_keeps_articulated_landmarks_and_valid_edges() {
+        let mut classic = MaskMesh::new();
+        let mut mesh = MaskMesh::with_style(Style::Macabro);
+        let rest = mesh.update_and_project(800., 600., &AvatarState::default());
+        let original = classic.update_and_project(800., 600., &AvatarState::default());
+        assert!(rest.len() > original.len());
+        assert!(rest[0].y < original[0].y);
+        assert!(mesh.edges.iter().all(|&(a, b, _)| a < rest.len() && b < rest.len() && a != b));
+        let blink = mesh.update_and_project(800., 600., &AvatarState { blink: 1., ..Default::default() });
+        assert!((blink[15].y - blink[17].y).abs() < 0.01);
+        assert_eq!(mesh.point_radius(35), 0.0);
+        let moved = mesh.update_and_project(800., 600., &AvatarState {
+            gaze_x: 0.8, mouth_open: 0.9, ..Default::default()
+        });
+        assert!(moved[35].x > rest[35].x && moved[7].y > rest[7].y);
+        assert_eq!(moved[37].x, rest[37].x);
+        assert!(moved.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z_cam.is_finite()));
     }
 
 }

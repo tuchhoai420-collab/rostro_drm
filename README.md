@@ -100,6 +100,19 @@ Los rasgos acústicos admiten [0,1]. Si se interrumpe el audio, la boca se
 cierra y el estado retorna a reposo. El modelo interno tiene recuperación
 homeostática; las expresiones no constituyen reconocimiento emocional.
 
+### Apariencia procedural
+
+La geometría clásica permanece por defecto. Para una variante más oscura y
+esquelética, con cuencas profundas, pupilas pequeñas, pómulos angulosos y
+silueta craneal alargada:
+
+```sh
+ROSTRO_STYLE=macabro ROSTRO_PERSONALITY=expresiva ./target/release/rostro_drm --ventana
+```
+
+En DRM directo omití `--ventana`. Los dos estilos usan el mismo motor de
+comportamiento; la variante es procedural, no carga un GLB ni texturas.
+
 ### Motor expresivo autónomo (segunda iteración)
 
 El motor nativo distingue la intención de sus nueve canales expresivos:

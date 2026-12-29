@@ -25,4 +25,6 @@ jobs:
           dir="$(mktemp -d)"
           ROSTRO_SOCKET="$dir/rostro.sock" target/debug/rostro_drm --headless 30
           test ! -e "$dir/rostro.sock"
+          ROSTRO_STYLE=macabro ROSTRO_SOCKET="$dir/rostro.sock" target/debug/rostro_drm --headless 30
+          test ! -e "$dir/rostro.sock"
           rmdir "$dir"
